@@ -76,7 +76,7 @@ use droppedneedle_auth::session::{
     event_stream, middleware::require_session, rate_limit::rate_limit,
 };
 use droppedneedle_catalog::{
-    artwork, collections, discover, local, metadata, search, sound, version, wrapped, youtube,
+    artwork, collections, discover, dn4, local, metadata, search, sound, version, wrapped, youtube,
 };
 use droppedneedle_compat::{
     http::{canonicalize_case, preflight, stamp_cors},
@@ -270,6 +270,7 @@ fn mount(m: Mount<'_>) -> Mount<'_> {
             state.library_services.clone()
         })
         .area(local::routes(), |state| state.catalog.local.clone())
+        .area(dn4::routes(), |state| state.catalog.local.clone())
         .area(collections::smart_playlists::routes(), |state| {
             state.catalog.local.clone()
         })
