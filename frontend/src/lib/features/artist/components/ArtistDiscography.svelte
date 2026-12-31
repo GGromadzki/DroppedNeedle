@@ -11,7 +11,9 @@
 </script>
 
 <script lang="ts">
-	import { Download } from 'lucide-svelte';
+	import { onMount } from 'svelte';
+	import { BookmarkPlus, Download } from 'lucide-svelte';
+	import { getApiUrl } from '$lib/api/api-utils';
 	import { libraryStore } from '$lib/stores/library';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import MediaTile from '$lib/media/MediaTile.svelte';
@@ -123,6 +125,42 @@
 		removed = [...removed, release.id];
 		onremoved();
 	}
+
+	// DN4: desired release groups are intent, independent of ownership or
+	// an outstanding download request. One-way add for this slice.
+	let desiredIds = $state<Set<string>>(new Set());
+	let desiredBusy = $state<Set<string>>(new Set());
+	const isDesired = (release: ReleaseGroup) => desiredIds.has(release.id.toLowerCase());
+
+	onMount(async () => {
+		try {
+			const res = await fetch(getApiUrl('/api/v3/dn4/desired'), { credentials: 'include' });
+			if (res.ok) {
+				const rows = (await res.json()) as { rg_mbid: string }[];
+				desiredIds = new Set(rows.map((r) => r.rg_mbid.toLowerCase()));
+			}
+		} catch {
+			// Older backend without DN4 routes: the button simply never lights.
+		}
+	});
+
+	async function toggleDesired(release: ReleaseGroup) {
+		if (isDesired(release) || desiredBusy.has(release.id)) return;
+		desiredBusy = new Set([...desiredBusy, release.id]);
+		try {
+			const res = await fetch(getApiUrl('/api/v3/dn4/desired'), {
+				method: 'POST',
+				credentials: 'include',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ rg_mbid: release.id, mode: 'offline' })
+			});
+			if (res.ok) desiredIds = new Set([...desiredIds, release.id.toLowerCase()]);
+		} catch {
+			// Leave the button as-is; a retry is one more click.
+		} finally {
+			desiredBusy = new Set([...desiredBusy].filter((id) => id !== release.id));
+		}
+	}
 </script>
 
 {#if current}
@@ -202,6 +240,17 @@
 							{/if}
 							{#if !owned}
 								<div class="dn-disco__tools">
+									<IconButton
+										variant={isDesired(release) ? 'primary' : 'ghost'}
+										size="sm"
+										icon={BookmarkPlus}
+										label={isDesired(release)
+											? 'In desired library'
+											: 'Add to desired library'}
+										loading={desiredBusy.has(release.id)}
+										disabled={isDesired(release)}
+										onclick={() => toggleDesired(release)}
+									/>
 									<SampleButton
 										sampleKey={release.id}
 										artist={artistName}
