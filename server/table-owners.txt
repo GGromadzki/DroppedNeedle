@@ -240,6 +240,8 @@ wanted_seen_candidates
 wanted_watches
 
 [catalog]
+dn4_desired_release_groups
+dn4_policies
 catalog_artist_albums
 catalog_artist_event_checks
 catalog_artist_event_resolutions

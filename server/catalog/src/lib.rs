@@ -7,6 +7,7 @@ pub mod cache_hold;
 pub mod collections;
 pub mod concerts;
 pub mod discover;
+pub mod dn4;
 pub mod enrichment;
 pub mod jam;
 pub mod local;

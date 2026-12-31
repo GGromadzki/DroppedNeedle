@@ -123,7 +123,7 @@ pub static MIGRATIONS: &[Migration<'static>] = &[
     migration!(235, "0235_compat_smart_playlists_switch.sql"),
     migration!(236, "0236_css_themes.sql"),
     migration!(237, "0237_css_theme_sharing.sql"),
-    migration!(238, "0238_playlist_track_batches.sql"),
+migration!(238, "0238_playlist_track_batches.sql"),
     migration!(239, "0239_acquire_held_audio_specs.sql"),
     migration!(240, "0240_notifications.sql"),
     migration!(241, "0241_acquire_held_tags_unsupported.sql"),
@@ -136,6 +136,7 @@ pub static MIGRATIONS: &[Migration<'static>] = &[
     migration!(248, "0248_mastering_lab_v2.sql"),
     migration!(249, "0249_per_track_libraries.sql"),
     migration!(250, "0250_unheld_songs.sql"),
+    migration!(251, "0251_dn4_desired.sql"),
 ];
 
 /// The stamp of a database made by the migration chain the baseline

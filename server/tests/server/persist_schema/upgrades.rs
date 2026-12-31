@@ -2638,6 +2638,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0250_unheld_songs.sql",
         "1ac81c0a51a0543d1eecdf3ea9d23ddc1d883801f91314f56ee660c9ca6bd245",
     ),
+    (
+        "0251_dn4_desired.sql",
+        "a02d3d56687f2715f7d40f431ab2a9d368f896a5e9042a899e68ed575def506d",
+    ),
 ];
 
 /// The files in `server/migrations/`, by name.
