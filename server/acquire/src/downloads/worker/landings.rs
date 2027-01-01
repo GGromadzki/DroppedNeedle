@@ -476,14 +476,17 @@ impl DownloadWorker {
                     | Reason::NotChosenEdition
                     | Reason::SuspectTranscode
                     | Reason::LowerDynamicRange
-                    | Reason::Corrupt,
+                    | Reason::Corrupt
+                    | Reason::WeakMatch,
                 ..
             } => {
                 // Only the album's track was found for a single, a pinned
                 // edition was held for the person (read-only tags or a manual
-                // pick of another edition), or an opt-in forensic / DR check
-                // held the batch for human review: stop here without failing
-                // over or quarantining the source.
+                // pick of another edition), an opt-in forensic / DR check
+                // held the batch for human review, or the copy matched too
+                // weakly to import unattended: stop here without failing
+                // over or quarantining the source. The next source waits
+                // for the person's decision on the held copy.
                 self.settle_short(task, attempt, &report.result, report.files_unheld > 0, now)
                     .await;
             }
