@@ -1419,6 +1419,13 @@ pub fn digest_folder(root: &Path, rel_dir: &str) -> std::io::Result<Option<Folde
 /// tell a later change in the same timestamp tick from the one it saw.
 const RACY_NS: i128 = 2_000_000_000;
 
+/// Quick passes (a previous record exists) stat folders only down to this
+/// depth (root = 0); deeper folders carry over from the record blindly.
+/// Creating or removing an entry still moves the parent folder's times at
+/// the limit, so structural changes below it are found by re-listing the
+/// parent; changes inside a deep folder wait for a full pass or a scan.
+const QUICK_PASS_MAX_DEPTH: usize = 2;
+
 /// A folder's own times and inode, as `lstat` reads them. Adding, removing
 /// or renaming an entry moves them; rewriting a file in place does not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1495,6 +1502,15 @@ impl FolderRecord {
         &self.starts
     }
 
+    /// The folders read, by their path in the root.
+    pub fn keys(&self) -> impl Iterator<Item = &PathBuf> {
+        self.folders.keys()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.folders.is_empty()
+    }
+
     /// The digests the folders add up to: for the same tree, what
     /// [`folder_digests`] finds.
     pub fn digests(&self) -> HashMap<String, FolderDigest> {
@@ -1505,6 +1521,27 @@ impl FolderRecord {
             slot.audio_files += read.own.audio_files;
         }
         digests
+    }
+
+    /// Take in a walk of `other`'s starts: what it read replaces the old
+    /// reads of those folders and everything below them (folders it no
+    /// longer found are dropped), while folders outside stay as they are.
+    pub fn absorb(&mut self, other: &Self) {
+        let starts: Vec<PathBuf> = other
+            .starts
+            .iter()
+            .map(|start| match start.as_str() {
+                "." => PathBuf::new(),
+                path => PathBuf::from(path),
+            })
+            .collect::<Vec<PathBuf>>();
+        self.folders.retain(|folder, _| {
+            !starts
+                .iter()
+                .any(|start| folder == start || folder.starts_with(start))
+        });
+        self.folders
+            .extend(other.folders.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
 
     /// Drop cached reads for `rel_dirs` and their ancestors up to the root
@@ -1598,6 +1635,20 @@ impl FolderRecord {
                 on_progress();
                 let is_root = relative.as_os_str().is_empty();
                 let path = root.join(&relative);
+                // Quick pass below the depth limit: carry the old read over
+                // without statting. A folder with no old read (new below the
+                // limit, found by a re-listed parent) falls through and is read.
+                if !self.folders.is_empty()
+                    && relative.components().count() > QUICK_PASS_MAX_DEPTH
+                {
+                    if let Some(old) = self.folders.get(&relative) {
+                        for name in &old.subfolders {
+                            stack.push((relative.join(name), Some(old.key.clone())));
+                        }
+                        next.folders.insert(relative, old.clone());
+                        continue;
+                    }
+                }
                 let stat = if is_root {
                     FolderStat::of(&root_meta)
                 } else {

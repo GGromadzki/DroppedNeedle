@@ -4,6 +4,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use droppedneedle_kernel::db::{Db, Lane};
+use droppedneedle_kernel::runtime_config::sections::ScanFrequency;
 use droppedneedle_kernel::jobs::schedule::SplitMix64;
 use droppedneedle_kernel::jobs::{
     AlreadyRunning, CancellationToken, Next, Schedule, Supervisor, Tick, TickCtx, TickError,
@@ -224,6 +225,13 @@ impl Scans {
                 Arc::new(move || clock.now_secs())
             },
         }
+    }
+
+    /// True when the saved schedule is manual: no automatic scans, and no
+    /// boot-time album sweeps or leftover walks either. The user asked for
+    /// quiet; background work waits for an explicit scan.
+    pub(crate) fn schedule_is_manual(&self) -> bool {
+        (self.supervisor_inputs().schedule)().frequency == ScanFrequency::Manual
     }
 
     /// Watcher settings, re-read from the config store every tick.
@@ -908,12 +916,17 @@ pub(crate) fn start_loops(
     super::management::start(services.management.clone(), supervisor)?;
     super::repairs::start(services.repair_worker(), supervisor)?;
     let (core, leftovers) = (setup.core.clone(), setup.leftover_files.clone());
+    let leftovers_scans = services.scans.clone();
     supervisor.periodic_blocking(
         LEFTOVERS_JOB,
         Schedule::new(LEFTOVERS_EVERY)
             .with_jitter(LEFTOVERS_JITTER)
             .with_backoff(Duration::from_secs(60), LEFTOVERS_EVERY),
         move |ctx| {
+            // Manual schedule: the user opted out of automatic tree walks.
+            if leftovers_scans.schedule_is_manual() {
+                return Ok(Next::Continue);
+            }
             let stop = ctx.token();
             let checked = caught("leftover check", || {
                 leftovers.check(&core.live_registry(), &|| {
@@ -1068,13 +1081,14 @@ fn drive<F: std::future::Future>(
 fn scan_tick(scans: Scans, handle: Handle) -> impl FnMut(&TickCtx) -> TickResult + Send + 'static {
     let mut recovered = false;
     // Album art and the lyrics marks are refreshed once the scans go idle,
-    // once at boot, and when a publish asks for it.
-    let mut sweeps_due = true;
+    // once at boot (automatic schedules only), and when a publish asks.
+    let mut sweeps_due = false;
     let mut sweep_asked = scans.core.wakeups.revision(super::jobs::SWEEP_WAKEUP);
     move |ctx| {
         let stop = ctx.token();
         if !recovered {
             recovered = true;
+            sweeps_due = !scans.schedule_is_manual();
             if let Err(error) = drive(
                 &handle,
                 "library_scan_recovery",

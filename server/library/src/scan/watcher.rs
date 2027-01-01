@@ -292,6 +292,10 @@ struct RootWatch {
     /// Kept in an `Arc` so cloning into the blocking pass is O(1) and a
     /// timed-out or cancelled pass never wipes the cached baseline.
     folders: Arc<FolderRecord>,
+    /// Kernel event watches, when this root could open them. While they
+    /// deliver, a poll re-reads only the folders they name; a failure or an
+    /// overflow drops them and the poller walks the root again.
+    events: Option<super::events_watch::EventsWatch>,
     /// When the last full read ran, in seconds on the kernel clock.
     full_at: f64,
 }
@@ -674,6 +678,64 @@ where
                 }
                 continue;
             }
+            // Kernel events, when this root has them: re-read only the
+            // folders they name. No events means no walk at all; an
+            // overflow or unreadable queue drops the watches, walks the
+            // root, and opens fresh ones afterwards.
+            let mut event_starts: Option<Vec<String>> = None;
+            if known {
+                let due_full = {
+                    let watch = &state.roots[root_id];
+                    full_read_due(watch.folders.starts(), watch.full_at, &starts, now)
+                };
+                if !due_full {
+                    let watch = state.roots.get_mut(root_id).expect("known root");
+                    if let Some(events) = watch.events.as_mut() {
+                        match events.read() {
+                            Ok(changed) if !changed.overflow => {
+                                let mut chosen: Vec<String> = changed
+                                    .folders
+                                    .into_iter()
+                                    .filter(|folder| {
+                                        starts
+                                            .iter()
+                                            .any(|start| scope_covers_path(start, folder))
+                                    })
+                                    .collect();
+                                chosen.sort_by_key(|folder| {
+                                    (folder.matches('/').count(), folder.clone())
+                                });
+                                let mut out: Vec<String> = Vec::new();
+                                for folder in chosen {
+                                    if !out
+                                        .iter()
+                                        .any(|kept| scope_covers_path(kept, &folder))
+                                    {
+                                        out.push(folder);
+                                    }
+                                }
+                                if out.is_empty() {
+                                    settle(pool, store, root_id, watch).await;
+                                    if wants_scan(watch) && state.pending_since.is_none() {
+                                        state.pending_since = Some(now);
+                                    }
+                                    continue;
+                                }
+                                event_starts = Some(out);
+                            }
+                            Ok(_) => {
+                                tracing::debug!(root_id = %root_id, "event watches overflowed; walking the root");
+                                watch.events = None;
+                            }
+                            Err(error) => {
+                                tracing::debug!(root_id = %root_id, %error, "event watches unreadable; walking the root");
+                                watch.events = None;
+                            }
+                        }
+                    }
+                }
+            }
+            let incremental = event_starts.is_some();
             let previous = match state.roots.get(root_id) {
                 Some(watch)
                     if known
@@ -686,7 +748,10 @@ where
             let quick = previous.is_some();
             let path = root_path.clone();
             let walk_stop = stop.clone();
-            let walk_from = starts.clone();
+            let walk_from = event_starts.clone().unwrap_or_else(|| starts.clone());
+            // A pass over every scope read the whole tree, so watches that
+            // were dropped (or never opened) are opened again afterwards.
+            let whole_pass = walk_from == starts;
             let walk_fn = walk_pass.clone();
             let started = Instant::now();
             let walked = pool
@@ -766,6 +831,7 @@ where
                         seen: Digests::new(),
                         asked: None,
                         folders: Arc::new(FolderRecord::default()),
+                        events: None,
                         full_at: now,
                     },
                 );
@@ -773,16 +839,37 @@ where
             let Some(watch) = state.roots.get_mut(root_id) else {
                 continue;
             };
-            // Folders on record outside where the root is walked (an
-            // excluded root's other folders) stay as they are.
-            for (folder, digest) in &watch.recorded {
-                if !starts.iter().any(|start| scope_covers_path(start, folder)) {
-                    seen.entry(folder.clone()).or_insert(*digest);
+            if incremental {
+                // Only the folders the events named were read: take them
+                // into the record, keeping the rest, and judge the whole
+                // record against what is on record.
+                let mut merged = (*watch.folders).clone();
+                merged.absorb(&next);
+                watch.folders = Arc::new(merged);
+                seen = watch.folders.digests();
+            } else {
+                // Folders on record outside where the root is walked (an
+                // excluded root's other folders) stay as they are.
+                for (folder, digest) in &watch.recorded {
+                    if !starts.iter().any(|start| scope_covers_path(start, folder)) {
+                        seen.entry(folder.clone()).or_insert(*digest);
+                    }
                 }
+                watch.folders = Arc::new(next);
             }
-            watch.folders = Arc::new(next);
             if !quick {
                 watch.full_at = now;
+            }
+            if watch.events.is_none() && whole_pass && !watch.folders.is_empty() {
+                let folders: Vec<PathBuf> = watch.folders.keys().cloned().collect();
+                watch.events = super::events_watch::EventsWatch::open(
+                    root_path,
+                    folders.iter().map(PathBuf::as_path),
+                )
+                    .map_err(|error| {
+                        tracing::debug!(root_id = %root_id, %error, "event watches could not be opened; polling only");
+                    })
+                    .ok();
             }
             settle(pool, store, root_id, watch).await;
             watch.seen = seen;
@@ -1209,6 +1296,11 @@ mod tests {
         let hung_calls_cb = Arc::clone(&hung_calls);
         let entered_tx_cb = Arc::clone(&entered_tx);
         let release_rx_cb = Arc::clone(&release_rx);
+        // This test exercises the poller's stall handling, so the roots run
+        // without event watches (with them, a quiet root is not walked).
+        for watch in state.roots.values_mut() {
+            watch.events = None;
+        }
         let walk_pass = move |previous: &FolderRecord,
                               path: &Path,
                               starts: &[String],

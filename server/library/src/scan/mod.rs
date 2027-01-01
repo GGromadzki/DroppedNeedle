@@ -34,6 +34,7 @@
 //! timeout retries (GH-444), and symlinks, which are never followed.
 
 pub mod coordinator;
+pub mod events_watch;
 pub mod fs;
 pub mod models;
 pub mod naming;

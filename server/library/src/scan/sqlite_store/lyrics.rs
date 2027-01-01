@@ -80,25 +80,28 @@ impl SqliteScanStore {
     }
 
     fn sweep_lyrics(&self, snapshot: &Snapshot, stop: &dyn Fn() -> bool) -> LyricsSweep {
-        let mut started: Option<std::time::Instant> = None;
+        // The slice clock starts at the sweep itself: signature checks list
+        // folders too, so they count toward the slice. Otherwise a sweep
+        // over unchanged albums runs unbounded on slow filesystems.
+        let started = std::time::Instant::now();
+        let mut examined = 0usize;
         let mut sweep = LyricsSweep {
             complete: true,
             ..LyricsSweep::default()
         };
         let mut pending = Vec::new();
         for (album_id, _, tracks) in &snapshot.albums {
-            let slice_spent = started.is_some_and(|at| at.elapsed() >= SWEEP_SLICE)
-                && sweep.checked + sweep.unreachable >= MIN_PER_SLICE;
+            let slice_spent = started.elapsed() >= SWEEP_SLICE && examined >= MIN_PER_SLICE;
             if stop() || slice_spent {
                 sweep.complete = false;
                 break;
             }
+            examined += 1;
             let sidecars = track_sidecars(tracks);
             let signature = lyrics_signature(tracks, &sidecars);
             if snapshot.lyrics_checks.get(album_id) == Some(&signature) {
                 continue;
             }
-            started.get_or_insert_with(std::time::Instant::now);
             if any_file_away(tracks) {
                 sweep.unreachable += 1;
                 continue;
